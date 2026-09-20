@@ -313,6 +313,12 @@ Core libraries: `streamlit`, `tensorflow`/`keras`, `xgboost`, `scikit-learn`, `s
 
 ---
 
+## Author
+
+**Amlan Sarkar**
+
+---
+
 ## 📄 License
 
 This project is licensed under the MIT License — see [LICENSE](LICENSE) for details.
