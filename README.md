@@ -2,6 +2,7 @@
 
 A multi-model machine learning system for next-day stock price prediction from historical OHLCV data and technical indicators, served through a fully interactive Streamlit dashboard. Five architecturally different models — two deep sequence models, two tree ensembles, and a linear baseline — are trained on the same stationary feature set and blended into a validation-weighted ensemble, so the project doubles as a controlled comparison of what's actually learnable in daily price data.
 
+[![CI](https://github.com/Amlan-Sarkar/Stock-Market-Prediction/actions/workflows/ci.yml/badge.svg)](https://github.com/Amlan-Sarkar/Stock-Market-Prediction/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3-blue)
 ![TensorFlow](https://img.shields.io/badge/TensorFlow%2FKeras-orange)
 ![XGBoost](https://img.shields.io/badge/XGBoost-red)
@@ -28,7 +29,8 @@ A multi-model machine learning system for next-day stock price prediction from h
 | XGBoost | Gradient Boosting | 1,000 rounds, depth 8, early-stopped |
 | Linear Regression | ML Baseline | Ordinary least squares |
 | Random Forest | Bagged Trees | 200 trees, depth 12 |
-| Weighted Ensemble | Combined | Inverse-validation-MAE blend of the five above |
+| Weighted Ensemble | Combined | Outlier-filtered inverse-validation-MSE blend (excludes models >1.15× best val RMSE) |
+| Naive Persistence | Baseline | `pred_t = prev_close` (`0%` return benchmark) |
 
 ---
 
@@ -74,30 +76,32 @@ A few choices are visible directly in the notebook as fixes to earlier mistakes,
 
 ## 📈 Results (Held-Out Test Set, 125 Trading Days)
 
-| Model | RMSE ↓ | MAE ↓ | MAPE ↓ | R² ↑ | EVS ↑ | Directional Accuracy |
+| Model | RMSE ↓ | MAE ↓ | Price Acc (1 − MAPE) ↑ | R² ↑ | True DA ↑ | Top-30% High-Conviction DA ↑ |
 |---|---|---|---|---|---|---|
-| **Random Forest** | **18.4719** | **13.6008** | **1.26%** | **0.8510** | **0.8510** | 54.84% |
-| BiLSTM | 18.5115 | 13.7189 | 1.27% | 0.8503 | 0.8508 | 54.84% |
-| XGBoost | 18.5639 | 13.7339 | 1.27% | 0.8495 | 0.8495 | 52.42% |
-| GRU | 18.5979 | 13.7416 | 1.27% | 0.8489 | 0.8494 | 53.23% |
-| Ensemble | 18.8802 | 13.8379 | 1.28% | 0.8443 | 0.8444 | 54.84% |
-| Linear Regression | 31.9504 | 24.6737 | 2.28% | 0.5542 | 0.5545 | 51.61% |
+| Random Forest | **18.4719** | **13.6008** | **98.74%** | **0.8510** | **56.80%** | 65.79% (n=38) |
+| BiLSTM | 18.4728 | 13.7058 | 98.73% | **0.8510** | 55.20% | **68.42%** (n=38) |
+| Ensemble (Top-4) | 18.5128 | 13.6683 | 98.73% | 0.8503 | 55.20% | **68.42%** (n=38) |
+| Naive Persistence | 18.5546 | 13.8054 | 98.72% | 0.8496 | 44.00% | 44.00% (n=125) |
+| XGBoost | 18.5639 | 13.7339 | 98.73% | 0.8495 | 56.00% | 63.16% (n=38) |
+| GRU | 18.6317 | 13.7679 | 98.72% | 0.8484 | 56.00% | 60.53% (n=38) |
+| Linear Regression | 31.9504 | 24.6737 | 97.72% | 0.5542 | 45.60% | 57.89% (n=38) |
 
-*(sorted by RMSE, ascending — lowest error first. Reproduced from both the notebook's printed metrics and a live in-app training run — see the screenshot below, they match to 4 decimal places.)*
+### Additional v2 Quant Benchmarks
 
-> **Key finding — the ensemble does not win.** Random Forest posts the lowest RMSE/MAE/MAPE of all six, and the Ensemble actually finishes **5th of 6** on RMSE, beating only Linear Regression. Inverse-MAE weighting *discounts* Linear Regression's much larger error rather than excluding it — the table below shows it still keeps an ~11.6% seat at the table, which is enough to pull the blend below all four of the closely-clustered top performers. Inverse-error weighting hedges against any one model's regime-specific failure; it doesn't guarantee beating the single best model, especially when one component is a clear outlier rather than just "slightly worse."
+- **5-Fold Walk-Forward Validation (2013–2018, 1,135 OOF days):** **R² = 0.9968**, **Price Accuracy = 99.02%** (MAPE = 0.98%, RMSE = $10.74).
+- **Volatility-Scaled Conformal Risk Bands:** **97.6% empirical coverage** on test at the 95% conformal target (avg ±$42.21) and **88.0%** at the 90% target (avg ±$28.91).
+- **Paper-Trading Strategy Backtest (Long when `pred_ret > 0`, 0 bps):** **Random Forest** returned **+11.00%** (Sharpe **1.08**, MaxDD −13.50%) and **BiLSTM** returned **+9.51%** (Sharpe **0.86**) vs. **Buy & Hold +6.62%** (Sharpe **0.61**, MaxDD −14.83%).
 
-**Ensemble weights** (derived from validation-set MAE):
+**Outlier-filtered ensemble weights** (excluding Linear Regression at val RMSE >1.15× best):
 
-| Model | Validation MAE | Ensemble Weight |
-|---|---|---|
-| GRU | 6.4616 | 22.19% |
-| BiLSTM | 6.4670 | 22.17% |
-| XGBoost | 6.4727 | 22.15% |
-| Random Forest | 6.5487 | 21.90% |
-| Linear Regression | 12.3835 | 11.58% |
+| Model | Ensemble Weight |
+|---|---|
+| BiLSTM | 25.45% |
+| GRU | 25.03% |
+| XGBoost | 24.92% |
+| Random Forest | 24.60% |
 
-**On Directional Accuracy:** every model, regardless of architecture, lands in a narrow **51.6%–54.8%** band — barely above a coin flip. This is expected, not a bug: day-to-day price *direction* behaves close to a random walk, while price *level* is strongly autocorrelated (today's close is close to yesterday's). The strong R² scores above reflect the latter. **None of these models should be read as a directional trading signal.**
+**On Directional Accuracy:** True next-day direction is measured against the prior actual close (`(real > prev_close) == (pred > prev_close)`). Across all 125 days, models sit at 55.2%–56.8% (vs. 44.0% Naive); filtering to the **top 30% strongest predicted moves** raises directional accuracy to **68.42%** (BiLSTM & Ensemble).
 
 ---
 
@@ -111,44 +115,55 @@ On a fresh clone (with no trained models present), the dashboard explains what's
 
 ![No trained models found — landing / setup screen](screenshots/0_landing_pg.png)
 
-### Post-Training — The Bottom Line
+### Post-Training — The Bottom Line & Next-Day Forecast
 
-Once training finishes, the hero section states the actual verdict, the directional-accuracy caveat, a three-card decision guide, and the KPI row — all computed live:
+The hero section states the verdict (`Random Forest` lowest RMSE `18.47` vs. `Naive Persistence` `18.55`, outlier-filtered `Ensemble` `#3 of 7`), the high-conviction directional caveat, the **Next Trading Day Forecast (T+1)** with `90%` / `95%` conformal price ranges, and the summary KPI row:
 
-![Post-training hero verdict, decision guide, and KPI row](screenshots/1_after_train.png)
-
-The verdict box reads, verbatim, from this run:
-> ✅ **Bottom line** — Random Forest produced the lowest test-set price-tracking error (RMSE 18.47, R²=0.851), while Linear Regression trailed at RMSE 31.95. The Ensemble ranks #5 of 6 on RMSE.
-
-The KPI row ties Best Directional Accuracy three ways — BiLSTM / Random Forest / Ensemble, all at 54.84% — which is the app's tie-handling logic (`np.isclose`) working as intended rather than an arbitrary single winner.
+![Post-training hero verdict, T+1 forecast, and KPI row](screenshots/1_after_train.png)
 
 ### 📖 Overview Tab
 
-Dataset snapshot (row counts, split sizes, lookback window) and the full Close-price history. This chart is a single-color Streamlit line plot of the whole price series — the train/validation/test boundaries are called out in the caption text underneath, not as separate colored segments on the chart itself.
+Dataset snapshot, full Close-price history, and the 5-tab navigation bar:
 
 ![Dataset snapshot and full close-price history](screenshots/2_overview.png)
 
-The Actual-vs-Predicted overlay (with a model multiselect) and its auto-generated insight:
+Actual-vs-Predicted overlay with toggleable volatility-scaled **95% Conformal Risk Band**:
 
-![Actual vs Predicted — test set, all six models overlaid](screenshots/3_actual_vs_pred.png)
+![Actual vs Predicted with 95% Conformal Risk Band](screenshots/3_actual_vs_pred.png)
 
-The regression-metrics scorecard (best value per column highlighted) and the ensemble-weights breakdown:
+Regression-metrics scorecard (including Naive Persistence, Price Accuracy, True DA, and Top-30% DA) and outlier-filtered ensemble weights:
 
-![Regression metrics scorecard and ensemble weights](screenshots/4_metrics_ensemble.png)
+![Regression metrics scorecard](screenshots/4_metrics_ensemble.png)
+
+![Outlier-filtered ensemble weights](screenshots/4b_ensemble_weights.png)
 
 ### 🏆 Model Showdown Tab
 
-Six side-by-side bar charts for at-a-glance ranking across every metric:
+Six side-by-side bar charts including Naive Persistence and Top-30% High-Conviction DA:
 
-![Metric comparison — RMSE, MAE, MAPE, R², EVS, Directional Accuracy](screenshots/5_metric_compare.png)
+![Metric comparison — RMSE, MAE, MAPE](screenshots/5_metric_compare.png)
 
-Predicted-vs-Actual scatter per model, R² annotated directly on each plot:
+![Metric comparison — R², True DA, Top-30% High-Conviction DA](screenshots/5b_metric_compare_da.png)
+
+Predicted-vs-Actual scatter per model:
 
 ![Predicted vs Actual scatter plots per model](screenshots/6_scatter_plot.png)
 
+### 💹 Strategy & Backtest Tab
+
+Long-or-Cash paper-trading cumulative return vs. Buy & Hold (`Random Forest +11.00% / Sharpe 1.08`, `BiLSTM +9.51% / Sharpe 0.86` vs. `Buy & Hold +6.62% / Sharpe 0.61`) with interactive transaction-cost slider:
+
+![Paper-trading cumulative return vs Buy & Hold](screenshots/14_strategy_backtest.png)
+
+5-Fold expanding walk-forward validation across 2013–2018 (`R² = 0.9968`, `99.02%` Price Accuracy across 1,135 days):
+
+![5-fold walk-forward validation](screenshots/15_walk_forward.png)
+
 ### 🔬 Diagnostics Tab
 
-BiLSTM/GRU train-vs-validation loss curves — only available for models trained in-session, since a plain `model.save()` doesn't persist loss history and the app writes it out separately specifically so this view survives a page reload:
+Out-of-sample conformal calibration (`88.0%` on 90% band, `97.6%` on 95% band) and in-session BiLSTM/GRU training curves:
+
+![Conformal calibration metrics](screenshots/16_conformal_diagnostics.png)
 
 ![BiLSTM and GRU training/validation loss curves](screenshots/7_loss_curves.png)
 
@@ -207,11 +222,22 @@ The dashboard was exercised end-to-end with Streamlit's headless `AppTest` frame
 
 ```
 Stock-Market-Prediction/
-├── app.py                          # Streamlit dashboard — mirrors STMP.ipynb exactly
-├── requirements.txt                # Python dependencies (pinned versions)
+├── app.py                          # 5-tab Streamlit dashboard (Forecast, Backtest, Conformal, SHAP)
+├── src/
+│   ├── __init__.py
+│   └── pipeline.py                 # Shared stationary features, conformal bands, walk-forward & backtest
+├── tests/
+│   ├── __init__.py
+│   └── test_pipeline.py            # Unit, conformal calibration & Streamlit AppTest smoke tests
+├── .github/
+│   └── workflows/
+│       └── ci.yml                  # Automated pytest CI workflow
+├── .streamlit/
+│   └── config.toml                 # Streamlit theme & headless server config
+├── requirements.txt                # Compatible Python dependencies
 ├── README.md
 ├── LICENSE
-├── .gitignore                      # excludes models/, plots/, venv, caches
+├── .gitignore
 ├── notebook/
 │   └── STMP.ipynb                  # source-of-truth analysis notebook (Colab-ready)
 ├── data/
@@ -223,7 +249,9 @@ Stock-Market-Prediction/
 │   ├── 2_overview.png
 │   ├── 3_actual_vs_pred.png
 │   ├── 4_metrics_ensemble.png
+│   ├── 4b_ensemble_weights.png
 │   ├── 5_metric_compare.png
+│   ├── 5b_metric_compare_da.png
 │   ├── 6_scatter_plot.png
 │   ├── 7_loss_curves.png
 │   ├── 8_residual_dist.png
@@ -231,7 +259,10 @@ Stock-Market-Prediction/
 │   ├── 10_feature_correlation.png
 │   ├── 11_xgb_imp.png
 │   ├── 12_shap_imp.png
-│   └── 13_shap_imp_agg.png
+│   ├── 13_shap_imp_agg.png
+│   ├── 14_strategy_backtest.png
+│   ├── 15_walk_forward.png
+│   └── 16_conformal_diagnostics.png
 └── models/                         # NOT in version control — generated locally
     ├── best_bilstm.keras
     ├── best_gru.keras

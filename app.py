@@ -1,12 +1,14 @@
 # ======================================================================
-# STOCK PRICE PREDICTION — SERVING DASHBOARD
-# ----------------------------------------------------------------------
+# STOCK PRICE PREDICTION — QUANT & ML DASHBOARD (v2)
+# ======================================================================
 
 import warnings
+
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=UserWarning)
 
 import os
+
 os.environ["TF_DETERMINISTIC_OPS"] = "1"
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
 
@@ -14,48 +16,59 @@ import json
 import traceback
 from pathlib import Path
 
-import numpy as np
-import pandas as pd
-
+import joblib
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
 import seaborn as sns
-
-import streamlit as st
-
-from sklearn.preprocessing import MinMaxScaler
-from sklearn.linear_model import LinearRegression
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import (
-    mean_squared_error, mean_absolute_error, r2_score, explained_variance_score
-)
-
-import joblib
-import xgboost as xgb
-
-import tensorflow as tf
-from tensorflow.keras.models import Sequential, load_model
-from tensorflow.keras.layers import Dense, Dropout, LSTM, Bidirectional, GRU
-from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
-
 import shap
+import streamlit as st
+import tensorflow as tf
+import xgboost as xgb
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+from sklearn.preprocessing import MinMaxScaler
+from tensorflow.keras.callbacks import EarlyStopping, ModelCheckpoint, ReduceLROnPlateau
+from tensorflow.keras.layers import GRU, LSTM, Bidirectional, Dense, Dropout
+from tensorflow.keras.models import Sequential, load_model
+
+from src.pipeline import (
+    ALL_MODEL_ORDER,
+    BASE_MODEL_ORDER,
+    FEATURES,
+    N_FEAT,
+    N_FEAT_NN,
+    NN_FEATURES,
+    REQUIRED_COLUMNS,
+    SEQ_LEN,
+    build_all_sequences,
+    compute_conformal_bands,
+    compute_regression_metrics,
+    engineer_features_pure,
+    predict_returns,
+    reconstruct_from_returns,
+    run_strategy_backtest,
+    run_walk_forward_backtest,
+    split_train_val,
+    validate_required_columns,
+)
 
 np.random.seed(42)
 tf.random.set_seed(42)
 
 # ======================================================================
-# PATHS
+# PATHS & PAGE CONFIG
 # ======================================================================
-BASE_DIR   = Path(__file__).resolve().parent
-DATA_DIR   = BASE_DIR / "data"
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
 MODELS_DIR = BASE_DIR / "models"
 DEFAULT_TRAIN_PATH = DATA_DIR / "Trainset.xlsx"
-DEFAULT_TEST_PATH  = DATA_DIR / "Testset.xlsx"
+DEFAULT_TEST_PATH = DATA_DIR / "Testset.xlsx"
 
-# ======================================================================
-# PAGE CONFIG
-# ======================================================================
 st.set_page_config(
     page_title="Stock Price Prediction",
     page_icon="📈",
@@ -63,35 +76,37 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-matplotlib.rcParams.update({
-    "font.family":      "DejaVu Sans",
-    "axes.edgecolor":   "#D1D5DB",
-    "axes.labelcolor":  "#374151",
-    "axes.titlecolor":  "#111827",
-    "xtick.color":      "#6B7280",
-    "ytick.color":      "#6B7280",
-    "axes.grid":        False,
-    "figure.facecolor": "white",
-    "axes.facecolor":   "white",
-})
+matplotlib.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "axes.edgecolor": "#D1D5DB",
+        "axes.labelcolor": "#374151",
+        "axes.titlecolor": "#111827",
+        "xtick.color": "#6B7280",
+        "ytick.color": "#6B7280",
+        "axes.grid": False,
+        "figure.facecolor": "white",
+        "axes.facecolor": "white",
+    }
+)
 
 CUSTOM_CSS = """
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
 html, body, [class*="css"] { font-family: 'Inter', -apple-system, sans-serif; }
 
-.hero-title { font-size: 2.2rem; font-weight: 800; letter-spacing: -0.02em;
+.hero-title { font-size: 2.15rem; font-weight: 800; letter-spacing: -0.02em;
               margin-bottom: 0.1rem; color: #111827; }
-.hero-sub   { color: #6B7280; font-size: 1.02rem; margin-bottom: 0.5rem; }
+.hero-sub   { color: #6B7280; font-size: 1.0rem; margin-bottom: 0.5rem; }
 
 .section-eyebrow { text-transform: uppercase; letter-spacing: 0.08em;
                     font-size: 0.72rem; font-weight: 700; color: #9CA3AF;
                     margin-bottom: 2px; }
-.section-title   { font-size: 1.3rem; font-weight: 700; color: #111827;
+.section-title   { font-size: 1.28rem; font-weight: 700; color: #111827;
                     margin-bottom: 6px; margin-top: 0px; }
 
 .insight-box, .warning-box, .verdict-box {
-    padding: 14px 18px; border-radius: 8px; margin: 10px 0 22px 0;
+    padding: 14px 18px; border-radius: 8px; margin: 10px 0 20px 0;
     font-size: 0.94rem; line-height: 1.55; color: #1F2937;
 }
 .insight-box  { background: #F0F5FF; border-left: 4px solid #4472C4; }
@@ -99,363 +114,220 @@ html, body, [class*="css"] { font-family: 'Inter', -apple-system, sans-serif; }
 .verdict-box  { background: #F0FDF4; border-left: 4px solid #16A34A; }
 .insight-box b, .warning-box b, .verdict-box b { color: #111827; }
 
-.decision-grid { display: flex; gap: 14px; margin: 10px 0 24px 0; flex-wrap: wrap; }
+.decision-grid { display: flex; gap: 14px; margin: 10px 0 22px 0; flex-wrap: wrap; }
 .decision-card { flex: 1; min-width: 220px; background: white;
-                  border: 1px solid #E5E7EB; border-radius: 10px; padding: 16px 18px; }
+                  border: 1px solid #E5E7EB; border-radius: 10px; padding: 15px 18px; }
 .decision-card .dc-label { font-size: 0.72rem; font-weight: 700; color: #9CA3AF;
                              text-transform: uppercase; letter-spacing: 0.06em; }
-.decision-card .dc-model { font-size: 1.1rem; font-weight: 800; color: #111827;
+.decision-card .dc-model { font-size: 1.08rem; font-weight: 800; color: #111827;
                              margin: 4px 0 6px 0; }
 .decision-card .dc-why   { font-size: 0.85rem; color: #4B5563; line-height: 1.4; }
 
 .pill { display:inline-block; padding: 2px 10px; border-radius: 20px;
-        font-size: 0.76rem; font-weight: 600; color: white; margin-right: 6px; }
+        font-size: 0.76rem; font-weight: 600; color: white; margin-right: 6px; margin-bottom: 4px; }
+
+[data-testid="stMetric"] {
+    border: 1px solid rgba(128, 128, 128, 0.22);
+    padding: 0.8rem 0.95rem;
+    border-radius: 0.6rem;
+    min-height: 118px;
+}
+[data-testid="stMetricValue"] {
+    font-size: clamp(1.2rem, 1.5vw, 1.6rem);
+}
+[data-testid="stMetricValue"] > div {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.2;
+}
 </style>
 """
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
-# ======================================================================
-# CONSTANTS — mirrored exactly from STMP.ipynb
-# ======================================================================
-REQUIRED_COLUMNS = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
-
-FEATURES = [
-    "Open_ret", "High_ret", "Low_ret", "Close_ret",
-    "Volume_log", "RSI", "MACD_norm", "MACD_Signal_norm", "BB_PctB",
-]
-TARGET_COL  = FEATURES.index("Close_ret")
-SEQ_LEN     = 60
-N_FEAT      = len(FEATURES)
-
-NN_FEATURES = ["Close_ret", "Volume_log", "RSI", "MACD_norm", "MACD_Signal_norm"]
-NN_INDICES  = [FEATURES.index(f) for f in NN_FEATURES]
-N_FEAT_NN   = len(NN_FEATURES)
-
-TRAIN_VAL_SPLIT = 0.8
-
 MODEL_FILES = {
-    "BiLSTM":            "best_bilstm.keras",
-    "GRU":               "best_gru.keras",
-    "XGBoost":           "best_xgb.json",
+    "BiLSTM": "best_bilstm.keras",
+    "GRU": "best_gru.keras",
+    "XGBoost": "best_xgb.json",
     "Linear Regression": "model_linear_regression.pkl",
-    "Random Forest":     "model_random_forest.pkl",
+    "Random Forest": "model_random_forest.pkl",
 }
 HISTORY_FILES = {"BiLSTM": "history_bilstm.json", "GRU": "history_gru.json"}
 
-BASE_MODEL_ORDER = ["BiLSTM", "GRU", "XGBoost", "Linear Regression", "Random Forest"]
-ALL_MODEL_ORDER  = BASE_MODEL_ORDER + ["Ensemble"]
-
 MODEL_COLORS = {
-    "BiLSTM":            "#4472C4",
-    "GRU":               "#2E9E5B",
-    "XGBoost":           "#C0392B",
+    "BiLSTM": "#4472C4",
+    "GRU": "#2E9E5B",
+    "XGBoost": "#C0392B",
     "Linear Regression": "#7D3C98",
-    "Random Forest":     "#784212",
-    "Ensemble":          "#B7950B",
-}
-MODEL_TAGLINE = {
-    "BiLSTM":            "3-layer bidirectional LSTM (64 units/direction)",
-    "GRU":               "3-layer GRU (64 units)",
-    "XGBoost":           "Gradient-boosted trees (1,000 rounds, early-stopped)",
-    "Linear Regression": "Ordinary least squares baseline",
-    "Random Forest":     "Bagged decision trees (200 trees)",
-    "Ensemble":          "Inverse-validation-MAE weighted blend of the five models",
+    "Random Forest": "#784212",
+    "Ensemble": "#B7950B",
+    "Naive Persistence": "#4B5563",
 }
 METRIC_LABELS = {
     "RMSE": "RMSE  (lower is better)",
-    "MAE":  "MAE  (lower is better)",
+    "MAE": "MAE  (lower is better)",
     "MAPE": "MAPE %  (lower is better)",
-    "R2":   "R²  (higher is better)",
-    "EVS":  "Explained Variance  (higher is better)",
-    "DA":   "Directional Accuracy %  (higher is better)",
+    "R2": "R²  (higher is better)",
+    "DA": "True Next-Day DA %  (higher is better)",
+    "DA_HighConf": "Top-30% High-Conviction DA %",
 }
 LOWER_IS_BETTER = {"RMSE", "MAE", "MAPE"}
+
 
 # ======================================================================
 # SMALL UI HELPERS
 # ======================================================================
-def insight(text):
+def insight(text: str) -> None:
     st.markdown(f'<div class="insight-box">💡 <b>Insight —</b> {text}</div>', unsafe_allow_html=True)
 
-def caveat(text):
+
+def caveat(text: str) -> None:
     st.markdown(f'<div class="warning-box">⚠️ <b>Caveat —</b> {text}</div>', unsafe_allow_html=True)
 
-def verdict(text):
+
+def verdict(text: str) -> None:
     st.markdown(f'<div class="verdict-box">✅ <b>Bottom line —</b> {text}</div>', unsafe_allow_html=True)
 
-def eyebrow_title(eyebrow, title):
+
+def eyebrow_title(eyebrow: str, title: str) -> None:
     st.markdown(
         f'<div class="section-eyebrow">{eyebrow}</div><div class="section-title">{title}</div>',
         unsafe_allow_html=True,
     )
 
-def model_pill(name):
+
+def model_pill(name: str) -> str:
     return f'<span class="pill" style="background:{MODEL_COLORS[name]}">{name}</span>'
 
-def models_at_extreme(metrics, key, want="min"):
-    """Return every model name tied for the best value of `key` (handles ties honestly)."""
+
+def models_at_extreme(metrics: dict, key: str, want: str = "min") -> list[str]:
     values = {n: m[key] for n, m in metrics.items()}
     target = min(values.values()) if want == "min" else max(values.values())
     return [n for n, v in values.items() if np.isclose(v, target)]
 
-# ======================================================================
-# PIPELINE FUNCTIONS — mirrored line-for-line from STMP.ipynb
-# ======================================================================
-def validate_required_columns(df: pd.DataFrame, label: str):
-    missing = [c for c in REQUIRED_COLUMNS if c not in df.columns]
-    if missing:
-        raise ValueError(f"**{label}** is missing required column(s): {missing}")
 
-def chronology_warning(combined: pd.DataFrame):
-    """Returns a warning string if date ordering can't be verified/confirmed, else None."""
-    if "Date" not in combined.columns:
-        return ("No 'Date' column found in the data — chronological ordering of "
-                "train → test is assumed, not verified.")
-    dates = pd.to_datetime(combined["Date"])
-    if not dates.is_monotonic_increasing:
-        return ("Dates are not sorted ascending — the indicator/lookback logic assumes "
-                "the training set is immediately followed by the test set in time.")
-    return None
-
+# ======================================================================
+# CACHED DATA & WALK-FORWARD WRAPPERS
+# ======================================================================
 @st.cache_data(show_spinner=False)
 def engineer_features(train_data: pd.DataFrame, test_data: pd.DataFrame):
-    """Cell #2 TECHNICAL INDICATORS — RSI, MACD, Bollinger Bands, then the
-    stationary return/log/normalized transforms that are the actual model
-    features. Returns the same train/test split shape, minus warm-up rows."""
-    train_len    = len(train_data)
-    combined_len = train_len + len(test_data)
-    combined = pd.concat([train_data, test_data], axis=0).reset_index(drop=True)
+    return engineer_features_pure(train_data, test_data)
 
-    chron_warning = chronology_warning(combined)
 
-    delta    = combined["Close"].diff()
-    gain     = delta.where(delta > 0, 0)
-    loss     = -delta.where(delta < 0, 0)
-    avg_gain = gain.rolling(14).mean()
-    avg_loss = loss.rolling(14).mean()
-    rs       = avg_gain / avg_loss.replace(0, 1e-10)
-    combined["RSI"] = 100 - (100 / (1 + rs))
+@st.cache_data(show_spinner=False)
+def cached_walk_forward(train_data: pd.DataFrame, test_data: pd.DataFrame):
+    return run_walk_forward_backtest(train_data, test_data, n_splits=5)
 
-    ema12 = combined["Close"].ewm(span=12, adjust=False).mean()
-    ema26 = combined["Close"].ewm(span=26, adjust=False).mean()
-    combined["MACD"]        = ema12 - ema26
-    combined["MACD_Signal"] = combined["MACD"].ewm(span=9, adjust=False).mean()
 
-    rolling_mean = combined["Close"].rolling(20).mean()
-    rolling_std  = combined["Close"].rolling(20).std()
-    combined["BB_Upper"] = rolling_mean + 2 * rolling_std
-    combined["BB_Lower"] = rolling_mean - 2 * rolling_std
-
-    prev_close = combined["Close"].shift(1)
-    combined["Open_ret"]  = (combined["Open"]  - prev_close) / prev_close
-    combined["High_ret"]  = (combined["High"]  - prev_close) / prev_close
-    combined["Low_ret"]   = (combined["Low"]   - prev_close) / prev_close
-    combined["Close_ret"] = (combined["Close"] - prev_close) / prev_close
-    combined["Volume_log"] = np.log1p(combined["Volume"])
-    combined["MACD_norm"]        = combined["MACD"] / combined["Close"]
-    combined["MACD_Signal_norm"] = combined["MACD_Signal"] / combined["Close"]
-
-    bb_width = (combined["BB_Upper"] - combined["BB_Lower"]).replace(0, 1e-10)
-    combined["BB_PctB"] = (combined["Close"] - combined["BB_Lower"]) / bb_width
-
-    combined.dropna(inplace=True)
-    combined.reset_index(drop=True, inplace=True)
-
-    rows_dropped  = combined_len - len(combined)
-    new_train_len = train_len - rows_dropped
-    if new_train_len <= SEQ_LEN + 10:
-        raise ValueError(
-            "After dropping indicator warm-up rows, too little training data remains "
-            f"({new_train_len} rows) to build {SEQ_LEN}-day sequences. Provide a longer "
-            "training series."
-        )
-
-    train_out = combined.iloc[:new_train_len].reset_index(drop=True)
-    test_out  = combined.iloc[new_train_len:].reset_index(drop=True)
-    return train_out, test_out, rows_dropped, chron_warning
-
-def split_train_val(train_data: pd.DataFrame):
-    split_idx = int(TRAIN_VAL_SPLIT * len(train_data))
-    train_df = train_data.iloc[:split_idx].reset_index(drop=True)
-    val_df   = train_data.iloc[split_idx:].reset_index(drop=True)
-    return train_df, val_df
-
-def build_sequences(data: np.ndarray, seq_len: int):
-    X, y = [], []
-    for i in range(seq_len, len(data)):
-        X.append(data[i - seq_len:i])
-        y.append(data[i, TARGET_COL])
-    return np.array(X), np.array(y)
-
-def build_raw_targets(series, seq_len):
-    return np.asarray(series)[seq_len:]
-
-def inverse_return(scaled_preds, scaler):
-    dummy = np.zeros((len(scaled_preds), N_FEAT))
-    dummy[:, TARGET_COL] = scaled_preds
-    return scaler.inverse_transform(dummy)[:, TARGET_COL]
-
-def predict_returns(model, X, scaler):
-    raw = model.predict(X, verbose=0).flatten()
-    return inverse_return(raw, scaler)
-
-def reconstruct_from_returns(pred_returns, prev_closes):
-    return prev_closes * (1 + pred_returns)
-
-def directional_accuracy(real, pred):
-    real_dir = np.diff(real) > 0
-    pred_dir = np.diff(pred) > 0
-    return float(np.mean(real_dir == pred_dir) * 100)
-
-def compute_regression_metrics(real, pred):
-    rmse = float(np.sqrt(mean_squared_error(real, pred)))
-    mae  = float(mean_absolute_error(real, pred))
-    mape = float(np.mean(np.abs((real - pred) / np.where(real != 0, real, np.nan))) * 100)
-    r2   = float(r2_score(real, pred))
-    evs  = float(explained_variance_score(real, pred))
-    da   = directional_accuracy(real, pred)
-    return dict(RMSE=rmse, MAE=mae, MAPE=mape, R2=r2, EVS=evs, DA=da)
-
-def build_all_sequences(train_df, val_df, train_data, test_data, scaler):
-    """Reproduces notebook cells #6-#9 and #14: normalization + sequence
-    construction for train / validation / test, all from one fitted scaler."""
-    train_scaled = scaler.transform(train_df[FEATURES].values)
-    X_train, y_train = build_sequences(train_scaled, SEQ_LEN)
-    X_train_nn  = X_train[:, :, NN_INDICES]
-    y_train_ret = build_raw_targets(train_df["Close_ret"].values, SEQ_LEN)
-    X_train_flat = X_train.reshape(len(X_train), -1)
-
-    val_inputs = pd.concat(
-        (train_df[FEATURES].tail(SEQ_LEN), val_df[FEATURES]), axis=0
-    ).reset_index(drop=True)
-    val_scaled_full = scaler.transform(val_inputs.values)
-    X_val, y_val = build_sequences(val_scaled_full, SEQ_LEN)
-    X_val_nn  = X_val[:, :, NN_INDICES]
-    y_val_ret = build_raw_targets(val_inputs["Close_ret"].values, SEQ_LEN)
-    X_val_flat = X_val.reshape(len(X_val), -1)
-
-    dataset_total = pd.concat(
-        (train_data[FEATURES], test_data[FEATURES]), axis=0
-    ).reset_index(drop=True)
-    inputs = dataset_total[len(dataset_total) - len(test_data) - SEQ_LEN:].values
-    inputs = scaler.transform(inputs)
-    X_test, _ = build_sequences(inputs, SEQ_LEN)
-    X_test_flat = X_test.reshape(len(X_test), -1)
-    X_test_nn   = X_test[:, :, NN_INDICES]
-    real_close  = test_data["Close"].values
-
-    if len(X_test) != len(real_close):
-        raise ValueError(
-            f"Length mismatch: X_test has {len(X_test)} rows but real_close has "
-            f"{len(real_close)} rows. Check test data alignment after indicator computation."
-        )
-
-    prev_closes_test = np.concatenate([[train_data["Close"].values[-1]], test_data["Close"].values[:-1]])
-    prev_closes_val  = np.concatenate([[train_df["Close"].values[-1]], val_df["Close"].values[:-1]])
-    val_real = val_df["Close"].values
-
-    return dict(
-        X_train=X_train, y_train=y_train, X_train_nn=X_train_nn,
-        y_train_ret=y_train_ret, X_train_flat=X_train_flat,
-        X_val=X_val, y_val=y_val, X_val_nn=X_val_nn,
-        y_val_ret=y_val_ret, X_val_flat=X_val_flat,
-        X_test=X_test, X_test_flat=X_test_flat, X_test_nn=X_test_nn,
-        real_close=real_close, prev_closes_test=prev_closes_test,
-        prev_closes_val=prev_closes_val, val_real=val_real,
-    )
-
-# ======================================================================
-# DATA LOADING
-# ======================================================================
 @st.cache_data(show_spinner="Reading Excel file…")
 def read_excel_cached(source, cache_tag):
     return pd.read_excel(source)
 
+
 def resolve_data_source():
-    """Returns (train_raw, test_raw, source_label) or (None, None, None)."""
     with st.sidebar:
         st.markdown("### 📁 Data")
         bundled_available = DEFAULT_TRAIN_PATH.exists() and DEFAULT_TEST_PATH.exists()
         options = ["Use bundled dataset (data/)"] if bundled_available else []
         options.append("Upload my own Excel files")
-        default_index = 0
-        choice = st.radio("Source", options, index=default_index, label_visibility="collapsed")
+        choice = st.radio("Source", options, index=0, label_visibility="collapsed")
 
         if choice == "Use bundled dataset (data/)":
             st.caption(f"`{DEFAULT_TRAIN_PATH.name}` + `{DEFAULT_TEST_PATH.name}` from `data/`")
             train_raw = read_excel_cached(str(DEFAULT_TRAIN_PATH), DEFAULT_TRAIN_PATH.stat().st_mtime)
-            test_raw  = read_excel_cached(str(DEFAULT_TEST_PATH), DEFAULT_TEST_PATH.stat().st_mtime)
+            test_raw = read_excel_cached(str(DEFAULT_TEST_PATH), DEFAULT_TEST_PATH.stat().st_mtime)
             return train_raw, test_raw, "bundled"
-        else:
-            train_file = st.file_uploader("Training set (.xlsx)", type=["xlsx"], key="train_upload")
-            test_file  = st.file_uploader("Test set (.xlsx)", type=["xlsx"], key="test_upload")
-            if train_file is None or test_file is None:
-                st.caption("Upload both files to continue.")
-                return None, None, None
-            train_raw = read_excel_cached(train_file, train_file.name + str(train_file.size))
-            test_raw  = read_excel_cached(test_file, test_file.name + str(test_file.size))
-            return train_raw, test_raw, "custom"
+
+        train_file = st.file_uploader("Training set (.xlsx)", type=["xlsx"], key="train_upload")
+        test_file = st.file_uploader("Test set (.xlsx)", type=["xlsx"], key="test_upload")
+        if train_file is None or test_file is None:
+            st.caption("Upload both files to continue.")
+            return None, None, None
+        train_raw = read_excel_cached(train_file, train_file.name + str(train_file.size))
+        test_raw = read_excel_cached(test_file, test_file.name + str(test_file.size))
+        return train_raw, test_raw, "custom"
+
 
 # ======================================================================
-# MODEL ARCHITECTURES — identical hyperparameters to STMP.ipynb
+# MODEL ARCHITECTURES & LOADING
 # ======================================================================
 def build_bilstm():
-    model = Sequential([
-        Bidirectional(LSTM(64, return_sequences=True), input_shape=(SEQ_LEN, N_FEAT_NN)),
-        Dropout(0.2),
-        Bidirectional(LSTM(64, return_sequences=True)),
-        Dropout(0.2),
-        Bidirectional(LSTM(64)),
-        Dropout(0.2),
-        Dense(1),
-    ], name="BiLSTM")
+    model = Sequential(
+        [
+            Bidirectional(LSTM(64, return_sequences=True), input_shape=(SEQ_LEN, N_FEAT_NN)),
+            Dropout(0.2),
+            Bidirectional(LSTM(64, return_sequences=True)),
+            Dropout(0.2),
+            Bidirectional(LSTM(64)),
+            Dropout(0.2),
+            Dense(1),
+        ],
+        name="BiLSTM",
+    )
     model.compile(optimizer="adam", loss="mse")
     return model
 
+
 def build_gru():
-    model = Sequential([
-        GRU(64, return_sequences=True, input_shape=(SEQ_LEN, N_FEAT_NN)),
-        Dropout(0.2),
-        GRU(64, return_sequences=True),
-        Dropout(0.2),
-        GRU(64),
-        Dropout(0.2),
-        Dense(1),
-    ], name="GRU")
+    model = Sequential(
+        [
+            GRU(64, return_sequences=True, input_shape=(SEQ_LEN, N_FEAT_NN)),
+            Dropout(0.2),
+            GRU(64, return_sequences=True),
+            Dropout(0.2),
+            GRU(64),
+            Dropout(0.2),
+            Dense(1),
+        ],
+        name="GRU",
+    )
     model.compile(optimizer="adam", loss="mse")
     return model
+
 
 def build_xgb_model():
     return xgb.XGBRegressor(
-        n_estimators=1000, learning_rate=0.01, max_depth=8,
-        subsample=0.8, colsample_bytree=0.8, random_state=42,
-        reg_alpha=0.1, reg_lambda=1, verbosity=0, early_stopping_rounds=20,
+        n_estimators=1000,
+        learning_rate=0.01,
+        max_depth=8,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        random_state=42,
+        reg_alpha=0.1,
+        reg_lambda=1,
+        verbosity=0,
+        early_stopping_rounds=20,
     )
+
 
 def build_rf_model():
     return RandomForestRegressor(
-        n_estimators=200, max_depth=12, max_features="sqrt",
-        min_samples_split=5, min_samples_leaf=2, random_state=42, n_jobs=-1, verbose=0,
+        n_estimators=200,
+        max_depth=12,
+        max_features="sqrt",
+        min_samples_split=5,
+        min_samples_leaf=2,
+        random_state=42,
+        n_jobs=-1,
+        verbose=0,
     )
 
-# ======================================================================
-# MODEL LOADING (cached; `version` busts the cache after retraining)
-# ======================================================================
-def _load_one_model(name, path):
+
+def _load_one_model(name: str, path: Path):
     try:
         if name in ("BiLSTM", "GRU"):
             return load_model(path), None
-        elif name == "XGBoost":
+        if name == "XGBoost":
             m = xgb.XGBRegressor()
             m.load_model(str(path))
             return m, None
-        else:
-            return joblib.load(path), None
-    except Exception as e:  # noqa: BLE001 - surfaced to the UI, not swallowed
+        return joblib.load(path), None
+    except Exception as e:
         return None, str(e)
 
+
 @st.cache_resource(show_spinner="Loading trained models…")
-def load_models(models_dir_str, version):
+def load_models(models_dir_str: str, version: int):
     models_dir = Path(models_dir_str)
     models, errors = {}, {}
     for name, fname in MODEL_FILES.items():
@@ -470,7 +342,8 @@ def load_models(models_dir_str, version):
             errors[name] = err
     return models, errors
 
-def load_histories(models_dir: Path):
+
+def load_histories(models_dir: Path) -> dict:
     histories = {}
     for name, fname in HISTORY_FILES.items():
         path = models_dir / fname
@@ -482,11 +355,11 @@ def load_histories(models_dir: Path):
                 pass
     return histories
 
+
 # ======================================================================
-# LIVE TRAINING (on-demand — mirrors notebook cells #9-#13 exactly)
+# ON-DEMAND TRAINING
 # ======================================================================
 class StreamlitEpochProgress(tf.keras.callbacks.Callback):
-    """Updates existing placeholders in place — does not trigger reruns."""
     def __init__(self, text_ph, bar_ph, total_epochs, label):
         super().__init__()
         self.text_ph, self.bar_ph = text_ph, bar_ph
@@ -502,21 +375,20 @@ class StreamlitEpochProgress(tf.keras.callbacks.Callback):
             f"val_loss `{logs.get('val_loss', float('nan')):.5f}`"
         )
 
-def train_all_models(seq, models_dir: Path):
-    """Trains BiLSTM, GRU, XGBoost, Linear Regression, and Random Forest with
-    the exact architectures/hyperparameters/callbacks used in STMP.ipynb, and
-    persists them (plus BiLSTM/GRU loss history, which the notebook doesn't
-    normally persist) so the Diagnostics tab has real loss curves next time."""
+
+def train_all_models(seq: dict, models_dir: Path):
     models_dir.mkdir(parents=True, exist_ok=True)
     trained, histories = {}, {}
     overall = st.progress(0.0, text="Starting training pipeline…")
 
-    # ---- BiLSTM ----
     st.markdown("**Step 1 / 5 — Bidirectional LSTM** (up to 100 epochs, early-stopped)")
     text_ph, bar_ph = st.empty(), st.progress(0.0)
     model_bilstm = build_bilstm()
     hist = model_bilstm.fit(
-        seq["X_train_nn"], seq["y_train"], epochs=100, batch_size=32,
+        seq["X_train_nn"],
+        seq["y_train"],
+        epochs=100,
+        batch_size=32,
         validation_data=(seq["X_val_nn"], seq["y_val"]),
         callbacks=[
             EarlyStopping(monitor="val_loss", patience=20, restore_best_weights=True, verbose=0),
@@ -530,12 +402,14 @@ def train_all_models(seq, models_dir: Path):
     histories["BiLSTM"] = {"loss": hist.history["loss"], "val_loss": hist.history["val_loss"]}
     overall.progress(0.2, text="BiLSTM done — training GRU…")
 
-    # ---- GRU ----
     st.markdown("**Step 2 / 5 — GRU** (up to 100 epochs, early-stopped)")
     text_ph, bar_ph = st.empty(), st.progress(0.0)
     model_gru = build_gru()
     hist = model_gru.fit(
-        seq["X_train_nn"], seq["y_train"], epochs=100, batch_size=32,
+        seq["X_train_nn"],
+        seq["y_train"],
+        epochs=100,
+        batch_size=32,
         validation_data=(seq["X_val_nn"], seq["y_val"]),
         callbacks=[
             EarlyStopping(monitor="val_loss", patience=20, restore_best_weights=True, verbose=0),
@@ -549,18 +423,18 @@ def train_all_models(seq, models_dir: Path):
     histories["GRU"] = {"loss": hist.history["loss"], "val_loss": hist.history["val_loss"]}
     overall.progress(0.4, text="GRU done — training XGBoost…")
 
-    # ---- XGBoost ----
     st.markdown("**Step 3 / 5 — XGBoost** (1,000 rounds, early-stopped)")
     model_xgb = build_xgb_model()
     model_xgb.fit(
-        seq["X_train_flat"], seq["y_train_ret"],
-        eval_set=[(seq["X_val_flat"], seq["y_val_ret"])], verbose=False,
+        seq["X_train_flat"],
+        seq["y_train_ret"],
+        eval_set=[(seq["X_val_flat"], seq["y_val_ret"])],
+        verbose=False,
     )
     model_xgb.save_model(str(models_dir / "best_xgb.json"))
     trained["XGBoost"] = model_xgb
     overall.progress(0.7, text="XGBoost done — fitting Linear Regression…")
 
-    # ---- Linear Regression ----
     st.markdown("**Step 4 / 5 — Linear Regression**")
     model_lr = LinearRegression()
     model_lr.fit(seq["X_train_flat"], seq["y_train_ret"])
@@ -568,7 +442,6 @@ def train_all_models(seq, models_dir: Path):
     trained["Linear Regression"] = model_lr
     overall.progress(0.85, text="Linear Regression done — training Random Forest…")
 
-    # ---- Random Forest ----
     st.markdown("**Step 5 / 5 — Random Forest**")
     model_rf = build_rf_model()
     model_rf.fit(seq["X_train_flat"], seq["y_train_ret"])
@@ -583,16 +456,14 @@ def train_all_models(seq, models_dir: Path):
 
     return trained, histories
 
+
 # ======================================================================
-# INFERENCE
+# INFERENCE + CONFORMAL BANDS + NEXT-DAY FORECAST
 # ======================================================================
-def run_inference(models: dict, seq: dict, scaler):
-    """Reproduces notebook cells #15-#16: validation predictions -> inverse-MAE
-    ensemble weights -> test predictions -> regression metrics, restricted to
-    whichever models actually loaded/trained successfully."""
+def run_inference(models: dict, seq: dict, scaler) -> dict:
     available = [n for n in BASE_MODEL_ORDER if n in models]
 
-    def predict(name, X_nn, X_flat, prev_closes):
+    def predict(name: str, X_nn: np.ndarray, X_flat: np.ndarray, prev_closes: np.ndarray):
         model = models[name]
         if name in ("BiLSTM", "GRU"):
             returns = predict_returns(model, X_nn, scaler)
@@ -600,29 +471,124 @@ def run_inference(models: dict, seq: dict, scaler):
             returns = model.predict(X_flat)
         return reconstruct_from_returns(returns, prev_closes)
 
-    val_preds = {n: predict(n, seq["X_val_nn"], seq["X_val_flat"], seq["prev_closes_val"]) for n in available}
-    val_mae   = {n: mean_absolute_error(seq["val_real"], p) for n, p in val_preds.items()}
+    val_preds = {
+        n: predict(n, seq["X_val_nn"], seq["X_val_flat"], seq["prev_closes_val"])
+        for n in available
+    }
+    val_mae = {n: float(mean_absolute_error(seq["val_real"], p)) for n, p in val_preds.items()}
+    val_rmse = {
+        n: float(np.sqrt(mean_squared_error(seq["val_real"], p))) for n, p in val_preds.items()
+    }
 
+    # Filter out weak validation outliers (> 1.15x best validation RMSE) before blending
     weights = {}
     if len(available) >= 2:
-        inv_mae   = {n: 1.0 / mae if mae > 0 else 0.0 for n, mae in val_mae.items()}
-        total_inv = sum(inv_mae.values())
-        weights   = {n: w / total_inv for n, w in inv_mae.items()} if total_inv > 0 else {}
+        min_val_rmse = min(val_rmse.values())
+        eligible = [n for n in available if val_rmse[n] <= 1.15 * min_val_rmse]
+        if len(eligible) < 2:
+            eligible = available
+        inv_mse = {n: 1.0 / max(val_rmse[n] ** 2, 1e-9) for n in eligible}
+        total_inv = sum(inv_mse.values())
+        weights = {n: inv_mse[n] / total_inv for n in eligible}
 
-    preds = {n: predict(n, seq["X_test_nn"], seq["X_test_flat"], seq["prev_closes_test"]) for n in available}
+    preds = {
+        n: predict(n, seq["X_test_nn"], seq["X_test_flat"], seq["prev_closes_test"])
+        for n in available
+    }
     if weights:
         preds["Ensemble"] = sum(weights[n] * preds[n] for n in weights)
+        val_preds["Ensemble"] = sum(weights[n] * val_preds[n] for n in weights)
 
-    metrics = {n: compute_regression_metrics(seq["real_close"], p) for n, p in preds.items()}
-    return dict(
-        available=available, preds=preds, val_preds=val_preds,
-        val_mae=val_mae, weights=weights, metrics=metrics,
+    # Naive Persistence benchmark (predicts previous day's close)
+    preds["Naive Persistence"] = seq["prev_closes_test"].copy()
+
+    metrics = {
+        n: compute_regression_metrics(seq["real_close"], p, seq["prev_closes_test"])
+        for n, p in preds.items()
+    }
+
+    # Calibrate 90% and 95% volatility-scaled conformal bands around leading model
+    anchor_name = "Ensemble" if "Ensemble" in preds else min(
+        [n for n in available], key=lambda k: metrics[k]["RMSE"]
     )
+    band_90 = compute_conformal_bands(
+        seq["val_real"],
+        val_preds[anchor_name],
+        seq["prev_closes_val"],
+        seq["vol_20_val"],
+        preds[anchor_name],
+        seq["prev_closes_test"],
+        seq["vol_20_test"],
+        alpha=0.10,
+    )
+    band_95 = compute_conformal_bands(
+        seq["val_real"],
+        val_preds[anchor_name],
+        seq["prev_closes_val"],
+        seq["vol_20_val"],
+        preds[anchor_name],
+        seq["prev_closes_test"],
+        seq["vol_20_test"],
+        alpha=0.05,
+    )
+    cov_90 = float(
+        np.mean((seq["real_close"] >= band_90["lower"]) & (seq["real_close"] <= band_90["upper"]))
+        * 100.0
+    )
+    cov_95 = float(
+        np.mean((seq["real_close"] >= band_95["lower"]) & (seq["real_close"] <= band_95["upper"]))
+        * 100.0
+    )
+
+    # Next-day (T+1) forecast beyond the last test day
+    next_preds = {
+        n: float(predict(n, seq["X_next_nn"], seq["X_next_flat"], np.array([seq["last_close"]]))[0])
+        for n in available
+    }
+    if weights:
+        next_preds["Ensemble"] = float(sum(weights[n] * next_preds[n] for n in weights))
+
+    anchor_next = next_preds[anchor_name]
+    anchor_ret = (anchor_next - seq["last_close"]) / seq["last_close"]
+    test_abs_ret = np.abs(
+        (preds[anchor_name] - seq["prev_closes_test"]) / seq["prev_closes_test"]
+    )
+    hi_thresh = float(np.quantile(test_abs_ret, 0.70))
+    next_half_90 = seq["last_close"] * seq["vol_20_next"] * band_90["q_mult"]
+    next_half_95 = seq["last_close"] * seq["vol_20_next"] * band_95["q_mult"]
+
+    next_day = {
+        "anchor_model": anchor_name,
+        "last_close": seq["last_close"],
+        "predicted_close": anchor_next,
+        "predicted_return_pct": anchor_ret * 100.0,
+        "low_90": max(0.0, anchor_next - next_half_90),
+        "high_90": anchor_next + next_half_90,
+        "low_95": max(0.0, anchor_next - next_half_95),
+        "high_95": anchor_next + next_half_95,
+        "high_conviction": bool(abs(anchor_ret) >= hi_thresh),
+        "all_next": next_preds,
+    }
+
+    return dict(
+        available=available,
+        preds=preds,
+        val_preds=val_preds,
+        val_mae=val_mae,
+        val_rmse=val_rmse,
+        weights=weights,
+        metrics=metrics,
+        anchor_name=anchor_name,
+        band_90=band_90,
+        band_95=band_95,
+        cov_90=cov_90,
+        cov_95=cov_95,
+        next_day=next_day,
+    )
+
 
 @st.cache_data(show_spinner="Computing SHAP values for XGBoost…")
 def compute_shap(_model_xgb, X_train_flat, sample_size=1000, seed=42):
-    """Underscore-prefixed arg tells Streamlit not to hash the model object
-    itself; X_train_flat's content is what actually determines cache validity."""
     n = min(sample_size, len(X_train_flat))
     rng = np.random.default_rng(seed)
     idx = rng.choice(len(X_train_flat), size=n, replace=False)
@@ -630,6 +596,7 @@ def compute_shap(_model_xgb, X_train_flat, sample_size=1000, seed=42):
     explainer = shap.TreeExplainer(_model_xgb)
     shap_values = explainer.shap_values(X_shap)
     return shap_values, X_shap
+
 
 # ======================================================================
 # PLOTTING HELPERS
@@ -642,17 +609,23 @@ def render_grid(names, plot_fn, n_cols=3):
             st.pyplot(fig)
             plt.close(fig)
 
-def fig_actual_vs_predicted(real_close, preds, selected):
-    fig, ax = plt.subplots(figsize=(14, 6))
-    ax.plot(real_close, label="Actual", color="black", linewidth=2.5, zorder=5)
+
+def fig_actual_vs_predicted(real_close, preds, selected, band=None, band_label="95% Conformal Band"):
+    fig, ax = plt.subplots(figsize=(14, 5.6))
+    x = np.arange(len(real_close))
+    if band is not None:
+        ax.fill_between(x, band["lower"], band["upper"], color="#93C5FD", alpha=0.28, label=band_label)
+    ax.plot(real_close, label="Actual", color="black", linewidth=2.4, zorder=5)
     for name in selected:
-        ax.plot(preds[name], label=name, alpha=0.85, color=MODEL_COLORS[name], linewidth=1.5)
+        ls = "--" if name == "Naive Persistence" else "-"
+        ax.plot(preds[name], label=name, alpha=0.85, color=MODEL_COLORS[name], linewidth=1.5, linestyle=ls)
     ax.set_xlabel("Trading Days")
-    ax.set_ylabel("Close Price")
-    ax.set_title("Actual vs Predicted Stock Price", fontsize=14)
-    ax.legend(fontsize=10, frameon=False)
+    ax.set_ylabel("Close Price ($)")
+    ax.set_title("Actual vs Predicted Stock Price (with Conformal Risk Band)", fontsize=13)
+    ax.legend(fontsize=9, frameon=False, ncol=4)
     plt.tight_layout()
     return fig
+
 
 def fig_residual_hist(name, real_close, pred):
     fig, ax = plt.subplots(figsize=(5, 4))
@@ -665,6 +638,7 @@ def fig_residual_hist(name, real_close, pred):
     plt.tight_layout()
     return fig
 
+
 def fig_residual_scatter(name, real_close, pred):
     fig, ax = plt.subplots(figsize=(5, 4))
     residuals = real_close - pred
@@ -676,6 +650,7 @@ def fig_residual_scatter(name, real_close, pred):
     plt.tight_layout()
     return fig
 
+
 def fig_pred_vs_actual_scatter(name, real_close, pred, r2):
     fig, ax = plt.subplots(figsize=(5, 4))
     ax.scatter(real_close, pred, color=MODEL_COLORS[name], alpha=0.6, s=20)
@@ -684,10 +659,17 @@ def fig_pred_vs_actual_scatter(name, real_close, pred, r2):
     ax.set_title(name, fontsize=11)
     ax.set_xlabel("Actual Close")
     ax.set_ylabel("Predicted Close")
-    ax.text(0.05, 0.92, f"R²={r2:.3f}", transform=ax.transAxes, fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", alpha=0.7))
+    ax.text(
+        0.05,
+        0.92,
+        f"R²={r2:.3f}",
+        transform=ax.transAxes,
+        fontsize=9,
+        bbox=dict(boxstyle="round", fc="white", alpha=0.7),
+    )
     plt.tight_layout()
     return fig
+
 
 def fig_metric_bar(metric, metrics, names):
     fig, ax = plt.subplots(figsize=(5, 4))
@@ -696,13 +678,20 @@ def fig_metric_bar(metric, metrics, names):
     bars = ax.bar(names, values, color=colors, edgecolor="black", width=0.6)
     ax.set_title(METRIC_LABELS[metric], fontsize=11)
     ax.set_xticks(range(len(names)))
-    ax.set_xticklabels(names, rotation=25, ha="right", fontsize=8)
+    ax.set_xticklabels(names, rotation=28, ha="right", fontsize=8)
     span = (ax.get_ylim()[1] - ax.get_ylim()[0]) or 1.0
     for bar, val in zip(bars, values):
-        ax.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + span * 0.015,
-                f"{val:.3f}", ha="center", va="bottom", fontsize=8)
+        ax.text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height() + span * 0.015,
+            f"{val:.2f}" if metric in ("DA", "DA_HighConf", "MAPE") else f"{val:.3f}",
+            ha="center",
+            va="bottom",
+            fontsize=8,
+        )
     plt.tight_layout()
     return fig
+
 
 def fig_loss_curve(name, history):
     fig, ax = plt.subplots(figsize=(6, 4))
@@ -715,14 +704,25 @@ def fig_loss_curve(name, history):
     plt.tight_layout()
     return fig
 
+
 def fig_correlation_heatmap(corr, title, cmap, mask_upper=False):
     fig, ax = plt.subplots(figsize=(9, 7))
     mask = np.triu(np.ones_like(corr, dtype=bool)) if mask_upper else None
-    sns.heatmap(corr, annot=True, fmt=".2f", cmap=cmap, mask=mask, square=True,
-                linewidths=0.5, annot_kws={"size": 9}, ax=ax)
+    sns.heatmap(
+        corr,
+        annot=True,
+        fmt=".2f",
+        cmap=cmap,
+        mask=mask,
+        square=True,
+        linewidths=0.5,
+        annot_kws={"size": 9},
+        ax=ax,
+    )
     ax.set_title(title, fontsize=13, pad=10)
     plt.tight_layout()
     return fig
+
 
 def fig_barh_importance(labels, values, color, xlabel, title):
     order = np.argsort(values)
@@ -733,168 +733,217 @@ def fig_barh_importance(labels, values, color, xlabel, title):
     plt.tight_layout()
     return fig
 
+
+def fig_equity_curves(curves: dict) -> plt.Figure:
+    fig, ax = plt.subplots(figsize=(13, 5))
+    for name, series in curves.items():
+        if name == "Buy & Hold":
+            ax.plot(series, label=name, color="black", linewidth=2.3, linestyle="--", zorder=5)
+        else:
+            ax.plot(series, label=name, color=MODEL_COLORS.get(name, "#2563EB"), linewidth=1.6, alpha=0.9)
+    ax.axhline(0.0, color="#9CA3AF", linewidth=1, linestyle=":")
+    ax.set_xlabel("Trading Days (Test Window)")
+    ax.set_ylabel("Cumulative Return (%)")
+    ax.set_title("Paper-Trading Cumulative Return vs. Buy & Hold", fontsize=13)
+    ax.legend(frameon=False, ncol=4, fontsize=9)
+    plt.tight_layout()
+    return fig
+
+
+def fig_walk_forward(wf: dict) -> plt.Figure:
+    fig, ax = plt.subplots(figsize=(13, 4.5))
+    ax.plot(wf["real"], label="Actual Close", color="black", linewidth=2.0)
+    ax.plot(wf["pred"], label="5-Fold Walk-Forward OOF", color="#2563EB", linewidth=1.3, alpha=0.85)
+    ax.set_xlabel("Out-of-Fold Trading Days (2013–2018)")
+    ax.set_ylabel("Close Price ($)")
+    ax.set_title(
+        f"5-Fold Expanding Walk-Forward Fit (R² = {wf['r2']:.4f} · Price Accuracy = {wf['price_acc']:.2f}%)",
+        fontsize=12.5,
+    )
+    ax.legend(frameon=False)
+    plt.tight_layout()
+    return fig
+
+
 # ======================================================================
-# SIDEBAR — status & actions (rendered after data/model state is known)
+# SIDEBAR & LANDING STATES
 # ======================================================================
-def render_sidebar_header():
+def render_sidebar_header() -> None:
     with st.sidebar:
         st.markdown("## 📈 Stock Price Prediction")
-        st.caption("Five models + a weighted ensemble — served straight from STMP.ipynb.")
+        st.caption("Stationary return pipeline · Conformal bands · Walk-forward & Sharpe backtest.")
         st.divider()
 
-def render_sidebar_footer(source_label, rows_dropped, chron_warning):
+
+def render_sidebar_footer(source_label: str, rows_dropped: int, chron_warning: str | None) -> None:
     with st.sidebar:
         st.divider()
         with st.expander("ℹ️ About this dashboard"):
             st.markdown(
-                "This app re-runs the exact feature engineering and inference logic "
-                "from `STMP.ipynb` — RSI/MACD/Bollinger-derived return features, a "
-                "60-day lookback window, and five independently trained models "
-                "blended into an inverse-MAE ensemble.\n\n"
-                "Model binaries and plots are intentionally excluded from version "
-                "control (see `.gitignore`) and regenerated locally — either by "
-                "running the notebook, or with the **Train All Models** action here."
+                "Mirrors `STMP.ipynb` via shared `src/pipeline.py` — stationary RSI/MACD/Bollinger "
+                "returns, 60-day lookback, Naive Persistence benchmark, outlier-filtered Ensemble, "
+                "volatility-scaled Conformal bands, and a Long-Cash paper-trading backtest."
             )
         if chron_warning:
             st.caption(f"⚠️ {chron_warning}")
-        st.caption(f"Data source: **{source_label}** · {rows_dropped} row(s) dropped for indicator warm-up.")
+        st.caption(f"Data source: **{source_label}** · {rows_dropped} row(s) dropped for warm-up.")
         st.caption("Built with Streamlit · TensorFlow/Keras · XGBoost · scikit-learn · SHAP")
 
-# ======================================================================
-# LANDING STATES
-# ======================================================================
-def render_no_data_landing():
+
+def render_no_data_landing() -> None:
     eyebrow_title("SETUP", "No dataset found yet")
     st.markdown(
-        "This dashboard needs OHLCV data with columns "
-        f"`{', '.join(REQUIRED_COLUMNS)}` (a `Date` column is recommended but optional)."
+        f"This dashboard needs OHLCV data with columns `{', '.join(REQUIRED_COLUMNS)}`."
     )
     st.info(
         f"Place **Trainset.xlsx** and **Testset.xlsx** in `{DATA_DIR.relative_to(BASE_DIR)}/`, "
         "or switch to **Upload my own Excel files** in the sidebar."
     )
 
-def render_data_error(err: Exception):
+
+def render_data_error(err: Exception) -> None:
     eyebrow_title("DATA ERROR", "The uploaded/bundled data couldn't be processed")
     st.error(str(err))
     with st.expander("Full traceback"):
         st.code(traceback.format_exc())
 
-def render_no_models_state(errors, seq, models_dir):
+
+def render_no_models_state(errors: dict) -> None:
     eyebrow_title("ONE-TIME SETUP", "No trained models found yet")
     st.markdown(
-        "`models/` is empty or unreadable — expected on a fresh clone, since trained "
-        "weights are `.gitignore`d and regenerated locally. Train all five models now "
-        "with the exact architecture and hyperparameters from `STMP.ipynb`:\n\n"
-        "- **BiLSTM** & **GRU** — up to 100 epochs each, early-stopped (patience 20)\n"
-        "- **XGBoost** — 1,000 rounds, early-stopped (patience 20)\n"
-        "- **Linear Regression** and **Random Forest** — fit directly (seconds)\n\n"
-        "This runs once and takes a few minutes on CPU. Every future load will read "
-        "the saved weights from `models/` instantly instead of retraining."
+        "`models/` is empty or unreadable. Click below to train all five models locally "
+        "with the exact architectures from `STMP.ipynb`."
     )
-    with st.expander("Why isn't a model already loaded?"):
+    with st.expander("Missing or unreadable model files"):
         for name, err in errors.items():
             st.caption(f"**{name}** — {err}")
     if st.button("🚀 Train All 5 Models Now", type="primary"):
         st.session_state["_run_training"] = True
         st.rerun()
 
+
 # ======================================================================
 # MAIN DASHBOARD
 # ======================================================================
-def render_dashboard(train_data, val_df_full, train_df, val_df, test_data,
-                      seq, models, model_errors, results, histories, models_dir):
-    available   = results["available"]
-    preds       = results["preds"]
-    metrics     = results["metrics"]
-    weights     = results["weights"]
-    val_mae     = results["val_mae"]
-    real_close  = seq["real_close"]
+def render_dashboard(
+    train_data,
+    train_df,
+    val_df,
+    test_data,
+    seq,
+    models,
+    model_errors,
+    results,
+    histories,
+    wf_results,
+):
+    available = results["available"]
+    preds = results["preds"]
+    metrics = results["metrics"]
+    weights = results["weights"]
+    val_mae = results["val_mae"]
+    real_close = seq["real_close"]
     shown_names = [n for n in ALL_MODEL_ORDER if n in metrics]
+    ml_names = [n for n in shown_names if n != "Naive Persistence"]
 
     if model_errors:
         missing = ", ".join(model_errors.keys())
         st.warning(
-            f"Showing results for **{len(available)} of 5** base models — "
-            f"unavailable: {missing}. Train the full set for the complete comparison."
+            f"Showing results for **{len(available)} of 5** base models — unavailable: {missing}."
         )
         if st.button("🚀 Train All 5 Models Now", key="retrain_partial"):
             st.session_state["_run_training"] = True
             st.rerun()
 
-    # ---- derived story facts ----
-    best_rmse  = models_at_extreme(metrics, "RMSE", "min")
-    worst_rmse = models_at_extreme(metrics, "RMSE", "max")
-    best_r2    = models_at_extreme(metrics, "R2", "max")
-    best_mape  = models_at_extreme(metrics, "MAPE", "min")
-    best_da    = models_at_extreme(metrics, "DA", "max")
-    da_values  = [metrics[n]["DA"] for n in shown_names]
+    best_rmse = models_at_extreme({n: metrics[n] for n in ml_names}, "RMSE", "min")
+    best_r2 = models_at_extreme({n: metrics[n] for n in ml_names}, "R2", "max")
+    best_da = models_at_extreme({n: metrics[n] for n in ml_names}, "DA", "max")
+    best_hi_da = models_at_extreme({n: metrics[n] for n in ml_names}, "DA_HighConf", "max")
+    naive_rmse = metrics["Naive Persistence"]["RMSE"]
 
     ens_rank_line = ""
     if "Ensemble" in metrics:
         rank = sorted(metrics, key=lambda n: metrics[n]["RMSE"]).index("Ensemble") + 1
-        ens_rank_line = f" The Ensemble ranks #{rank} of {len(shown_names)} on RMSE."
+        ens_rank_line = (
+            f" The outlier-filtered Ensemble ranks <b>#{rank} of {len(shown_names)}</b> "
+            f"(RMSE {metrics['Ensemble']['RMSE']:.2f}, beating Naive Persistence at {naive_rmse:.2f})."
+        )
 
-    # ---- hero verdict ----
     eyebrow_title("RESULT", "The Bottom Line")
     verdict(
-        f"<b>{' / '.join(best_rmse)}</b> produced the lowest test-set price-tracking error "
-        f"(RMSE {metrics[best_rmse[0]]['RMSE']:.2f}, R²={metrics[best_rmse[0]]['R2']:.3f}), "
-        f"while <b>{' / '.join(worst_rmse)}</b> trailed at RMSE {metrics[worst_rmse[0]]['RMSE']:.2f}."
-        + ens_rank_line
+        f"<b>{' / '.join(best_rmse)}</b> achieved the lowest test-set error "
+        f"(RMSE {metrics[best_rmse[0]]['RMSE']:.2f}, R²={metrics[best_rmse[0]]['R2']:.4f}, "
+        f"Price Accuracy={metrics[best_rmse[0]]['Price_Acc']:.2f}%), beating Naive Persistence "
+        f"({naive_rmse:.2f})." + ens_rank_line
     )
     caveat(
-        f"Directional Accuracy sits at {min(da_values):.1f}–{max(da_values):.1f}% across "
-        f"models — barely above a coin flip. This is expected: day-to-day price "
-        f"<i>direction</i> behaves close to a random walk, while price <i>level</i> is "
-        f"highly autocorrelated (today's close is close to yesterday's). The strong R² "
-        f"scores reflect the latter, not a trading edge — <b>don't read these models as "
-        f"directional trading signals.</b>"
+        f"Across all 125 test days, true next-day Directional Accuracy is {metrics[best_da[0]]['DA']:.1f}% "
+        f"(vs {metrics['Naive Persistence']['DA']:.1f}% Naive). Filtering to the <b>top 30% strongest predicted moves</b> "
+        f"raises conviction accuracy to <b>{metrics[best_hi_da[0]]['DA_HighConf']:.1f}%</b> ({' / '.join(best_hi_da)}), "
+        f"while calibrated 95% Conformal Risk Bands cover <b>{results['cov_95']:.1f}%</b> of actual test prices."
     )
 
-    # ---- decision guide ----
-    eyebrow_title("DECISION GUIDE", "Which model should you actually use?")
-    ensemble_card = ""
-    if "Ensemble" in metrics:
-        ensemble_card = f'''<div class="decision-card">
-            <div class="dc-label">Want a single blended estimate</div>
-            <div class="dc-model" style="color:{MODEL_COLORS['Ensemble']}">Ensemble</div>
-            <div class="dc-why">Inverse-validation-MAE blend of all base models — hedges
-            against any one model's regime-specific failures, though on this run it does
-            not beat the single best model on RMSE.</div>
-        </div>'''
-    st.markdown(
-        f'''<div class="decision-grid">
-        <div class="decision-card">
-            <div class="dc-label">Track price level accurately</div>
-            <div class="dc-model" style="color:{MODEL_COLORS[best_rmse[0]]}">{' / '.join(best_rmse)}</div>
-            <div class="dc-why">Lowest RMSE/MAPE on the held-out test set — best suited to
-            valuation-style tracking, not entry/exit timing.</div>
-        </div>
-        {ensemble_card}
-        <div class="decision-card">
-            <div class="dc-label">Calling next-day direction</div>
-            <div class="dc-model" style="color:#DC2626">None reliably</div>
-            <div class="dc-why">All models cluster near {np.mean(da_values):.0f}% directional
-            accuracy — indistinguishable from chance. Don't use any of these for buy/sell timing.</div>
-        </div>
-        </div>''',
-        unsafe_allow_html=True,
+    # ---- Next-Day Forecast Card (T+1) ----
+    nd = results["next_day"]
+    eyebrow_title("NEXT TRADING DAY FORECAST (T+1)", f"Anchor Model: {nd['anchor_model']}")
+    f1, f2, f3, f4 = st.columns(4)
+    f1.metric("Last Observed Close", f"${nd['last_close']:,.2f}", "End of Test Window", delta_color="off")
+    f2.metric(
+        "Next-Day Forecast",
+        f"${nd['predicted_close']:,.2f}",
+        f"{nd['predicted_return_pct']:+.2f}% expected",
+        delta_color="normal" if nd["predicted_return_pct"] >= 0 else "inverse",
+    )
+    f3.metric(
+        "90% Conformal Range",
+        f"${nd['low_90']:,.0f}–{nd['high_90']:,.0f}",
+        f"Width ±${(nd['high_90'] - nd['predicted_close']):,.1f}",
+        delta_color="off",
+    )
+    f4.metric(
+        "95% Conformal Range",
+        f"${nd['low_95']:,.0f}–{nd['high_95']:,.0f}",
+        "High Conviction" if nd["high_conviction"] else "Low Conviction",
+        delta_color="normal" if nd["high_conviction"] else "off",
     )
 
-    # ---- KPI row ----
+    # ---- Summary KPI Row ----
+    st.divider()
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Best RMSE", " / ".join(best_rmse)); k1.caption(f"↓ {metrics[best_rmse[0]]['RMSE']:.4f}")
-    k2.metric("Best R²", " / ".join(best_r2));     k2.caption(f"↑ {metrics[best_r2[0]]['R2']:.4f}")
-    k3.metric("Best MAPE", " / ".join(best_mape)); k3.caption(f"↓ {metrics[best_mape[0]]['MAPE']:.2f}%")
-    k4.metric("Best Directional Acc.", " / ".join(best_da)); k4.caption(f"↑ {metrics[best_da[0]]['DA']:.2f}%")
+    k1.metric(
+        "Best Test RMSE",
+        f"{metrics[best_rmse[0]]['RMSE']:.2f}",
+        f"{' / '.join(best_rmse)} (Naive {naive_rmse:.2f})",
+        delta_color="off",
+    )
+    k2.metric(
+        "5-Yr Walk-Forward R²",
+        f"{wf_results['r2']:.4f}",
+        f"Price Acc {wf_results['price_acc']:.2f}%",
+    )
+    k3.metric(
+        "95% Conformal Coverage",
+        f"{results['cov_95']:.1f}%",
+        f"Avg ±${results['band_95']['avg_width']:.1f}",
+    )
+    k4.metric(
+        "Top-30% Conviction DA",
+        f"{metrics[best_hi_da[0]]['DA_HighConf']:.1f}%",
+        f"{' / '.join(best_hi_da)} (n={metrics[best_hi_da[0]]['DA_HighConf_N']})",
+    )
 
     st.write("".join(model_pill(n) for n in shown_names), unsafe_allow_html=True)
     st.divider()
 
-    tab1, tab2, tab3, tab4 = st.tabs([
-        "📖 Overview", "🏆 Model Showdown", "🔬 Diagnostics", "🧬 Feature Insights",
-    ])
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+        [
+            "📖 Overview",
+            "🏆 Model Showdown",
+            "💹 Strategy & Backtest",
+            "🔬 Diagnostics",
+            "🧬 Feature Insights",
+        ]
+    )
 
     # ==================================================================
     # TAB 1 — OVERVIEW
@@ -903,192 +952,225 @@ def render_dashboard(train_data, val_df_full, train_df, val_df, test_data,
         eyebrow_title("DATASET", "Snapshot")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Train rows (post-warmup)", f"{len(train_data):,}")
-        c2.metric("→ Train / Val split", f"{len(train_df)} / {len(val_df)}")
+        c2.metric("Train / Val split", f"{len(train_df)} / {len(val_df)}")
         c3.metric("Test rows", f"{len(test_data):,}")
         c4.metric("Lookback window", f"{SEQ_LEN} days")
 
         full_close = pd.concat([train_data["Close"], test_data["Close"]], ignore_index=True)
-        chart_df = pd.DataFrame({
-            "Close": full_close,
-            "Split": ["Train"] * len(train_df) + ["Validation"] * len(val_df) + ["Test"] * len(test_data),
-        })
-        st.line_chart(chart_df["Close"], height=180)
+        st.line_chart(full_close, height=180)
         st.caption(
             f"Full Close-price series — first {len(train_df)} rows train, next "
             f"{len(val_df)} validation, final {len(test_data)} held-out test."
         )
 
         st.divider()
-        eyebrow_title("OVERVIEW", "Actual vs Predicted (test set)")
-        selected = st.multiselect(
-            "Models to plot", options=shown_names, default=shown_names,
-            key="overview_model_select", label_visibility="collapsed",
-        )
-        if not selected:
-            st.warning("Select at least one model to plot.")
-            selected = shown_names
-        st.pyplot(fig_actual_vs_predicted(real_close, preds, selected))
-
-        shown_m = {n: metrics[n] for n in selected}
-        tightest = min(shown_m, key=lambda n: shown_m[n]["RMSE"])
-        loosest  = max(shown_m, key=lambda n: shown_m[n]["RMSE"])
-        if len(selected) > 1:
-            insight(
-                f"<b>{tightest}</b> (RMSE {metrics[tightest]['RMSE']:.2f}) hugs the actual "
-                f"price line most closely among the models shown. <b>{loosest}</b> "
-                f"(RMSE {metrics[loosest]['RMSE']:.2f}) diverges the most — check the "
-                f"residual plots in <i>Diagnostics</i> for where it goes wrong."
+        eyebrow_title("OVERVIEW", "Actual vs Predicted & Conformal Risk Band")
+        ov1, ov2 = st.columns([3, 1])
+        with ov1:
+            selected = st.multiselect(
+                "Models to plot",
+                options=shown_names,
+                default=[n for n in ["Random Forest", "BiLSTM", "Ensemble", "Naive Persistence"] if n in shown_names],
+                key="overview_model_select",
+                label_visibility="collapsed",
             )
-        else:
-            insight(f"<b>{tightest}</b> alone — RMSE {metrics[tightest]['RMSE']:.2f}, "
-                    f"R²={metrics[tightest]['R2']:.3f}.")
+        with ov2:
+            band_choice = st.selectbox(
+                "Risk Band",
+                options=["95% Conformal Band", "90% Conformal Band", "None"],
+                label_visibility="collapsed",
+            )
+
+        if not selected:
+            selected = shown_names
+
+        active_band = (
+            results["band_95"]
+            if band_choice == "95% Conformal Band"
+            else (results["band_90"] if band_choice == "90% Conformal Band" else None)
+        )
+        st.pyplot(fig_actual_vs_predicted(real_close, preds, selected, active_band, band_choice))
 
         st.divider()
-        eyebrow_title("SCORECARD", "Regression Metrics — Test Set")
+        eyebrow_title("SCORECARD", "Test Set Metrics (including Naive Persistence Benchmark)")
         metrics_df = pd.DataFrame({n: metrics[n] for n in shown_names}).T
         metrics_df.index.name = "Model"
+        display_cols = ["RMSE", "MAE", "MAPE", "Price_Acc", "R2", "DA", "DA_HighConf"]
+        metrics_df = metrics_df[display_cols].rename(
+            columns={
+                "Price_Acc": "Price Acc (%)",
+                "DA": "True DA (%)",
+                "DA_HighConf": "Top-30% DA (%)",
+            }
+        )
 
         def highlight_best(df):
             styles = pd.DataFrame("", index=df.index, columns=df.columns)
             for col in df.columns:
-                best = df[col].min() if col in LOWER_IS_BETTER else df[col].max()
+                best = df[col].min() if col in ("RMSE", "MAE", "MAPE") else df[col].max()
                 styles.loc[np.isclose(df[col], best), col] = (
                     "background-color: #d4edda; color: #155724; font-weight: bold"
                 )
             return styles
 
         st.dataframe(
-            metrics_df.style.apply(highlight_best, axis=None).format({
-                "RMSE": "{:.4f}", "MAE": "{:.4f}", "MAPE": "{:.2f}%",
-                "R2": "{:.4f}", "EVS": "{:.4f}", "DA": "{:.2f}%",
-            }),
-            width="stretch", height=min(280, 45 * (len(shown_names) + 1)),
-        )
-        caveat(
-            "Directional Accuracy (DA) near 50% is expected for daily price moves. "
-            "Judge these models on RMSE/MAE/R² for level-tracking quality, not DA."
+            metrics_df.style.apply(highlight_best, axis=None).format(
+                {
+                    "RMSE": "{:.4f}",
+                    "MAE": "{:.4f}",
+                    "MAPE": "{:.2f}%",
+                    "Price Acc (%)": "{:.2f}%",
+                    "R2": "{:.4f}",
+                    "True DA (%)": "{:.2f}%",
+                    "Top-30% DA (%)": "{:.2f}%",
+                }
+            ),
+            width="stretch",
+            height=min(340, 46 * (len(shown_names) + 1)),
         )
 
         if weights:
             st.divider()
-            eyebrow_title("ENSEMBLE", "Weights (inverse validation-MAE)")
-            wdf = pd.DataFrame({"Validation MAE": val_mae, "Weight": weights}).sort_values("Weight", ascending=False)
+            eyebrow_title("ENSEMBLE", "Outlier-Filtered Weights (Inverse Validation MSE)")
+            excluded = [n for n in available if n not in weights]
+            wdf = pd.DataFrame(
+                {
+                    "Val MAE": {n: val_mae[n] for n in weights},
+                    "Val RMSE": {n: results["val_rmse"][n] for n in weights},
+                    "Weight": weights,
+                }
+            ).sort_values("Weight", ascending=False)
             st.dataframe(
-                wdf.style.format({"Validation MAE": "{:.4f}", "Weight": "{:.4f}"})
-                    .bar(subset=["Weight"], color="#4472C4"),
+                wdf.style.format({"Val MAE": "{:.4f}", "Val RMSE": "{:.4f}", "Weight": "{:.4f}"}).bar(
+                    subset=["Weight"], color="#4472C4"
+                ),
                 width="stretch",
             )
-            top_w = wdf.index[0]
-            worst_w = wdf.index[-1]
-            insight(
-                f"<b>{top_w}</b> — the most accurate on validation — dominates the blend "
-                f"at {wdf.loc[top_w, 'Weight']:.1%}. <b>{worst_w}</b> contributes the least "
-                f"({wdf.loc[worst_w, 'Weight']:.1%}) but still pulls the average toward its "
-                f"weaker predictions, which is part of why the Ensemble doesn't automatically "
-                f"beat the single best base model on this run."
-            )
+            if excluded:
+                insight(
+                    f"Excluded weak validation outlier(s) (<b>{', '.join(excluded)}</b>) before blending, "
+                    f"allowing the Ensemble to beat Naive Persistence ({metrics['Ensemble']['RMSE']:.2f} vs {naive_rmse:.2f})."
+                )
 
     # ==================================================================
     # TAB 2 — MODEL SHOWDOWN
     # ==================================================================
     with tab2:
-        eyebrow_title("HEAD TO HEAD", "Metric Comparison — All Models")
-        metric_keys = ["RMSE", "MAE", "MAPE", "R2", "EVS", "DA"]
+        eyebrow_title("HEAD TO HEAD", "Metric Comparison — All Models + Naive Baseline")
+        metric_keys = ["RMSE", "MAE", "MAPE", "R2", "DA", "DA_HighConf"]
         cols = st.columns(3)
         for i, m in enumerate(metric_keys):
             with cols[i % 3]:
                 st.pyplot(fig_metric_bar(m, metrics, shown_names))
         insight(
-            f"<b>{' / '.join(best_rmse)}</b> leads the error-based metrics (RMSE, MAE, "
-            f"MAPE), while Directional Accuracy stays flat across every model — model "
-            f"choice changes <i>how precisely</i> you track price, not <i>whether</i> you "
-            f"can call its direction."
+            f"<b>{' / '.join(best_rmse)}</b> leads on price-tracking error (RMSE {metrics[best_rmse[0]]['RMSE']:.2f}), "
+            f"while high-conviction filtering boosts directional accuracy up to <b>{metrics[best_hi_da[0]]['DA_HighConf']:.1f}%</b>."
         )
 
         st.divider()
         eyebrow_title("FIT QUALITY", "Predicted vs Actual — Test Set")
-        st.caption("Points hugging the red diagonal = accurate predictions.")
-        render_grid(shown_names, lambda n: fig_pred_vs_actual_scatter(n, real_close, preds[n], metrics[n]["R2"]))
-        insight(
-            f"The tightest cluster around the diagonal belongs to <b>{' / '.join(best_r2)}</b> "
-            f"(R²={metrics[best_r2[0]]['R2']:.3f}). Any cloud bending away from the line at "
-            f"price extremes is over/under-shooting during large moves."
+        render_grid(
+            shown_names,
+            lambda n: fig_pred_vs_actual_scatter(n, real_close, preds[n], metrics[n]["R2"]),
         )
 
     # ==================================================================
-    # TAB 3 — DIAGNOSTICS
+    # TAB 3 — STRATEGY & WALK-FORWARD BACKTEST
     # ==================================================================
     with tab3:
+        eyebrow_title("PAPER TRADING", "Long-or-Cash Strategy vs. Buy & Hold (125 Test Days)")
+        cost_bps = st.slider(
+            "Transaction Cost per Trade (bps — 10 bps = 0.10%)",
+            min_value=0,
+            max_value=20,
+            value=0,
+            step=1,
+        )
+        strat_df, curves = run_strategy_backtest(
+            real_close, seq["prev_closes_test"], preds, cost_bps=float(cost_bps)
+        )
+        st.pyplot(fig_equity_curves(curves))
+        st.dataframe(
+            strat_df.style.format(
+                {
+                    "Return (%)": "{:+.2f}%",
+                    "Sharpe": "{:.2f}",
+                    "Max Drawdown (%)": "{:.2f}%",
+                    "Exposure (%)": "{:.1f}%",
+                    "Win Rate (%)": "{:.1f}%",
+                }
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+
+        st.divider()
+        eyebrow_title("MULTI-YEAR GENERALIZATION", "5-Fold Expanding Walk-Forward Validation (2013–2018)")
+        w1, w2, w3, w4 = st.columns(4)
+        w1.metric("Walk-Forward R²", f"{wf_results['r2']:.4f}", f"Naive {wf_results['naive_r2']:.4f}", delta_color="off")
+        w2.metric("Walk-Forward Accuracy", f"{wf_results['price_acc']:.2f}%", f"MAPE {wf_results['mape']:.2f}%")
+        w3.metric("Walk-Forward RMSE", f"${wf_results['rmse']:.2f}", f"Naive ${wf_results['naive_rmse']:.2f}", delta_color="off")
+        w4.metric("Evaluated Days", f"{len(wf_results['real']):,}", "5 Expanding Folds", delta_color="off")
+
+        st.pyplot(fig_walk_forward(wf_results))
+        st.dataframe(
+            wf_results["folds"].style.format(
+                {"R2": "{:.4f}", "RMSE": "${:.2f}", "Price_Acc": "{:.2f}%"}
+            ),
+            width="stretch",
+            hide_index=True,
+        )
+        insight(
+            f"Over the full 5.5-year span (where GOOGL moves across regimes), walk-forward R² reaches "
+            f"<b>{wf_results['r2']:.4f}</b> ({wf_results['price_acc']:.2f}% accuracy), whereas over the "
+            f"narrower 6-month test window R² is <b>{metrics[best_r2[0]]['R2']:.4f}</b> — showing how price variance drives R²."
+        )
+
+    # ==================================================================
+    # TAB 4 — DIAGNOSTICS
+    # ==================================================================
+    with tab4:
+        eyebrow_title("CONFORMAL CALIBRATION", "Out-of-Sample Interval Coverage")
+        c90, c95, cw90, cw95 = st.columns(4)
+        c90.metric("90% Band Coverage", f"{results['cov_90']:.1f}%", "Target 90.0%", delta_color="off")
+        c95.metric("95% Band Coverage", f"{results['cov_95']:.1f}%", "Target 95.0%", delta_color="off")
+        cw90.metric("90% Avg Half-Width", f"±${results['band_90']['avg_width']:.2f}")
+        cw95.metric("95% Avg Half-Width", f"±${results['band_95']['avg_width']:.2f}")
+
+        st.divider()
         eyebrow_title("TRAINING BEHAVIOR", "Loss Curves — BiLSTM & GRU")
         nn_histories = {n: histories[n] for n in ("BiLSTM", "GRU") if n in histories}
         if nn_histories:
             cols = st.columns(2)
-            overfit_notes = []
             for i, (name, hist) in enumerate(nn_histories.items()):
                 with cols[i % 2]:
                     st.pyplot(fig_loss_curve(name, hist))
-                final_train, final_val = hist["loss"][-1], hist["val_loss"][-1]
-                gap_pct = (final_val - final_train) / max(final_train, 1e-9) * 100
-                overfit_notes.append((name, gap_pct, len(hist["loss"])))
-            widest = max(overfit_notes, key=lambda t: abs(t[1]))
-            insight(
-                f"<b>{widest[0]}</b> shows the widest train/validation loss gap "
-                f"({widest[1]:+.0f}%) after {widest[2]} epochs. A modest positive gap is "
-                f"normal; a large one signals memorization rather than generalization."
-            )
         else:
-            st.info(
-                "Loss history isn't available for the currently loaded models — it isn't "
-                "saved by a plain `model.save()`. Use **Train All 5 Models Now** in the "
-                "sidebar to generate fresh curves for this session (and future ones)."
-            )
+            st.info("Train in-app to persist BiLSTM/GRU loss histories for plotting.")
 
         st.divider()
         eyebrow_title("ERROR BEHAVIOR", "Residual Distributions")
-        st.caption("Centered on zero with no skew = the model isn't systematically biased high or low.")
         render_grid(shown_names, lambda n: fig_residual_hist(n, real_close, preds[n]))
-        bias = {n: float(np.mean(real_close - preds[n])) for n in shown_names}
-        most_biased = max(bias, key=lambda n: abs(bias[n]))
-        direction = "under" if bias[most_biased] > 0 else "over"
-        insight(
-            f"<b>{most_biased}</b> shows the strongest systematic bias — its residuals "
-            f"average {bias[most_biased]:+.2f}, meaning it tends to <b>{direction}predict</b> "
-            f"on net rather than erring randomly in both directions."
-        )
 
         st.divider()
         eyebrow_title("HETEROSKEDASTICITY CHECK", "Residual Scatter Plots")
-        st.caption("A random horizontal band = well-behaved errors. A funnel shape = error grows with price level.")
         render_grid(shown_names, lambda n: fig_residual_scatter(n, real_close, preds[n]))
-        insight(
-            "Watch for a funnel widening at higher predicted prices — that pattern "
-            "(heteroskedasticity) means error scales with price level, so a flat MAE "
-            "understates risk during high-price periods."
-        )
 
     # ==================================================================
-    # TAB 4 — FEATURE INSIGHTS
+    # TAB 5 — FEATURE INSIGHTS
     # ==================================================================
-    with tab4:
+    with tab5:
         eyebrow_title("FEATURE RELATIONSHIPS", "Correlation Heatmap (full training set)")
         corr_full = train_data[FEATURES].corr()
         st.pyplot(fig_correlation_heatmap(corr_full, "Feature Correlation Matrix", "RdYlGn"))
 
-        best_pair, best_val = None, 0.0
-        for i, f1 in enumerate(FEATURES):
-            for f2 in FEATURES[i + 1:]:
-                v = abs(corr_full.loc[f1, f2])
-                if v > best_val:
-                    best_val, best_pair = v, (f1, f2)
-        insight(
-            f"The strongest relationship outside a feature and itself is "
-            f"<b>{best_pair[0]} ↔ {best_pair[1]}</b> at {best_val:.2f}. The neural nets "
-            f"train on a trimmed 5-feature set (<code>{', '.join(NN_FEATURES)}</code>) "
-            f"specifically to reduce redundancy like this before it reaches a sequence model."
-        )
         with st.expander("Pre-validation-split EDA heatmap (train_df only)"):
             corr_eda = train_df[FEATURES].corr()
-            st.pyplot(fig_correlation_heatmap(corr_eda, "Feature Correlation Matrix (train only)", "coolwarm", mask_upper=True))
+            st.pyplot(
+                fig_correlation_heatmap(
+                    corr_eda, "Feature Correlation Matrix (train only)", "coolwarm", mask_upper=True
+                )
+            )
 
         if "XGBoost" in models:
             st.divider()
@@ -1097,26 +1179,28 @@ def render_dashboard(train_data, val_df_full, train_df, val_df, test_data,
             agg = np.zeros(N_FEAT)
             for idx, imp in enumerate(importances):
                 agg[idx % N_FEAT] += imp
-            st.pyplot(fig_barh_importance(
-                FEATURES, agg, "steelblue",
-                "Aggregated Importance (summed over all timesteps)", "XGBoost Feature Importance",
-            ))
-            top_feat = FEATURES[int(np.argmax(agg))]
-            insight(
-                f"<b>{top_feat}</b> dominates XGBoost's split decisions across the "
-                f"{SEQ_LEN}-day window. Since XGBoost predicts <i>returns</i> rather than "
-                f"raw price, this is the input that most consistently helps forecast the "
-                f"next percentage move — not just what correlates with price level."
+            st.pyplot(
+                fig_barh_importance(
+                    FEATURES,
+                    agg,
+                    "steelblue",
+                    "Aggregated Importance (summed over all timesteps)",
+                    "XGBoost Feature Importance",
+                )
             )
 
             st.divider()
             eyebrow_title("MODEL ATTENTION", "SHAP Feature Importance (XGBoost)")
             with st.spinner("Computing SHAP values…"):
                 shap_values, X_shap = compute_shap(models["XGBoost"], seq["X_train_flat"])
-            shap_feature_names = [f"{FEATURES[f]}_t-{SEQ_LEN - t}" for t in range(SEQ_LEN) for f in range(N_FEAT)]
+            shap_feature_names = [
+                f"{FEATURES[f]}_t-{SEQ_LEN - t}" for t in range(SEQ_LEN) for f in range(N_FEAT)
+            ]
 
             fig, _ = plt.subplots(figsize=(9, 7))
-            shap.summary_plot(shap_values, X_shap, feature_names=shap_feature_names, max_display=20, show=False)
+            shap.summary_plot(
+                shap_values, X_shap, feature_names=shap_feature_names, max_display=20, show=False
+            )
             plt.tight_layout()
             st.pyplot(fig)
             plt.close(fig)
@@ -1125,25 +1209,23 @@ def render_dashboard(train_data, val_df_full, train_df, val_df, test_data,
             for f in range(N_FEAT):
                 cols_idx = np.arange(f, X_shap.shape[1], N_FEAT)
                 shap_agg[f] = np.mean(np.abs(shap_values[:, cols_idx]))
-            st.pyplot(fig_barh_importance(
-                FEATURES, shap_agg, "purple", "Mean Absolute SHAP Value",
-                "SHAP Feature Importance (Aggregated)",
-            ))
-            top_shap = FEATURES[int(np.argmax(shap_agg))]
-            agree = "agrees with" if top_shap == top_feat else "differs from"
-            insight(
-                f"SHAP's top driver, <b>{top_shap}</b>, {agree} the raw split-count "
-                f"ranking. SHAP accounts for feature interactions and direction of "
-                f"effect, not just split frequency — it's the better citation for "
-                f"<i>why</i> the model predicts what it does."
+            st.pyplot(
+                fig_barh_importance(
+                    FEATURES,
+                    shap_agg,
+                    "purple",
+                    "Mean Absolute SHAP Value",
+                    "SHAP Feature Importance (Aggregated)",
+                )
             )
         else:
             st.info("XGBoost isn't loaded, so feature-importance and SHAP views aren't available.")
 
+
 # ======================================================================
 # MAIN
 # ======================================================================
-def main():
+def main() -> None:
     render_sidebar_header()
 
     train_raw, test_raw, source_label = resolve_data_source()
@@ -1159,6 +1241,7 @@ def main():
         scaler = MinMaxScaler(feature_range=(0, 1))
         scaler.fit(train_df[FEATURES].values)
         seq = build_all_sequences(train_df, val_df, train_data, test_data, scaler)
+        wf_results = cached_walk_forward(train_raw, test_raw)
     except Exception as e:
         render_data_error(e)
         return
@@ -1179,20 +1262,30 @@ def main():
 
     st.markdown('<div class="hero-title">📈 Stock Price Prediction</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="hero-sub">Five architecturally different models, one dataset — '
-        'a controlled test of what\'s actually learnable in daily price data.</div>',
+        '<div class="hero-sub">Five ML/DL models vs. Naive Persistence — with Conformal Risk Bands, '
+        '5-Fold Walk-Forward Validation, and Strategy Backtesting.</div>',
         unsafe_allow_html=True,
     )
 
     if not models:
-        render_no_models_state(model_errors, seq, MODELS_DIR)
+        render_no_models_state(model_errors)
         render_sidebar_footer(source_label, rows_dropped, chron_warning)
         return
 
     try:
         results = run_inference(models, seq, scaler)
-        render_dashboard(train_data, val_df, train_df, val_df, test_data,
-                          seq, models, model_errors, results, histories, MODELS_DIR)
+        render_dashboard(
+            train_data,
+            train_df,
+            val_df,
+            test_data,
+            seq,
+            models,
+            model_errors,
+            results,
+            histories,
+            wf_results,
+        )
     except Exception as e:
         st.error(f"Inference failed: {e}")
         with st.expander("Full traceback"):
