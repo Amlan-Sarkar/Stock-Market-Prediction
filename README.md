@@ -2,6 +2,7 @@
 
 A multi-model machine learning system for next-day stock price prediction from historical OHLCV data and technical indicators, served through a fully interactive Streamlit dashboard. Five architecturally different models — two deep sequence models, two tree ensembles, and a linear baseline — are trained on the same stationary feature set and blended into a validation-weighted ensemble, so the project doubles as a controlled comparison of what's actually learnable in daily price data.
 
+[![Live Streamlit App](https://img.shields.io/badge/Streamlit-Live_App-FF4B4B?logo=streamlit&logoColor=white)](https://stock-market-prediction-amlan-sarkar.streamlit.app/)
 [![CI](https://github.com/Amlan-Sarkar/Stock-Market-Prediction/actions/workflows/ci.yml/badge.svg)](https://github.com/Amlan-Sarkar/Stock-Market-Prediction/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/Python-3-blue)
 ![TensorFlow](https://img.shields.io/badge/TensorFlow%2FKeras-orange)
@@ -324,23 +325,21 @@ Core libraries: `streamlit`, `tensorflow`/`keras`, `xgboost`, `scikit-learn`, `s
 
 ## 🔍 Key Findings
 
-- **Random Forest — not the ensemble — is the strongest individual model** on every error metric (RMSE, MAE, MAPE) in this run, edging out BiLSTM, XGBoost, and GRU, which are themselves tightly clustered (R² 0.849–0.851).
-- **The ensemble ranks 5th of 6 on RMSE.** Discounting Linear Regression's error via inverse-MAE weighting still leaves it with an ~11.6% blend weight — enough to drag the ensemble below every other model except Linear Regression itself.
-- **Linear Regression is the clear outlier**, at roughly double the RMSE of the other four models (R² 0.554 vs. 0.849–0.851) — a reminder that a linear model on a 60-day-flattened, 9-feature return series is a genuinely weaker fit here, not just a token baseline.
-- **Directional Accuracy sits at 51.6–54.8% across every model**, essentially indistinguishable from a coin flip, even while price-level R² is strong. Model sophistication changes *how precisely* you track price level, not *whether* you can call its direction — consistent with the weak form of the Efficient Market Hypothesis.
-- **Predicting returns instead of price levels is what makes the tree models viable at all** — training XGBoost/Random Forest directly on price would fail to extrapolate past the training range; reconstructing price from `prev_close × (1 + predicted_return)` sidesteps that entirely.
-- **Neural network results carry some irreducible run-to-run variance.** Seeds are fixed (`np.random.seed(42)`, `tf.random.set_seed(42)`, `TF_DETERMINISTIC_OPS=1`), but TensorFlow doesn't guarantee full determinism across ops/hardware. In practice, the in-app training run captured above reproduced the notebook's metrics to 4 decimal places — but that agreement isn't a guarantee for every environment.
+- **Random Forest & BiLSTM beat Naive Persistence** on RMSE (`18.4719` & `18.4728` vs. `18.5546` Naive, `R² = 0.8510`, `98.74%` price accuracy).
+- **Outlier-filtered Ensemble beats Naive Persistence (`#3 of 7` on RMSE):** Excluding `Linear Regression` (`31.95` RMSE) via the `1.15×` validation-RMSE filter improves the Ensemble from `18.8802` to **`18.5128` (`R² = 0.8503`)**.
+- **Confidence filtering lifts directional accuracy cleanly:** Full-sample next-day direction sits at `55.2%–56.8%` vs. `44.0%` Naive, while restricting to the **top 30% strongest predicted moves** reaches **`68.42%`** (`BiLSTM` & `Ensemble`, `n = 38`).
+- **Volatility-scaled conformal bands capture actual uncertainty:** Calibrating normalized validation residuals achieves **`97.6%`** test coverage at the 95% conformal target (`±$42.21`) and **`88.0%`** at the 90% target (`±$28.91`).
+- **Risk-adjusted strategy outperforms Buy & Hold:** Going long when `pred_ret > 0` (`0 bps`) gives **`+11.00%` (`Sharpe 1.08`)** for `Random Forest` and **`+9.51%` (`Sharpe 0.86`)** for `BiLSTM` vs. **`+6.62%` (`Sharpe 0.61`)** Buy & Hold.
+- **Horizon scale drives `R²`:** Over the full 5.5-year `2013–2018` dataset (`1,135` expanding walk-forward days), **`R² = 0.9968`** (`99.02%` price accuracy), compared to `0.8510` on the narrower 6-month test window.
 
 ---
 
 ## 🛠️ Future Improvements
 
-- Time-series-aware cross-validation (`TimeSeriesSplit`) in place of a single fixed 80/20 split
-- A weight floor, ceiling, or exclusion rule for the ensemble, so one clearly weaker model (like Linear Regression here) can't drag the blend below the best individual component
 - Hyperparameter tuning via `GridSearchCV`/`RandomizedSearchCV` (XGBoost, Random Forest) and `KerasTuner` (BiLSTM/GRU)
-- Additional technical indicators (Stochastic Oscillator, ATR, OBV)
-- Multi-step-ahead forecasting instead of single-day-ahead prediction
-- Attention-based (Transformer-style) architectures for the sequential models
+- Optional live market ticker ingestion (`yfinance`) with automated retraining schedules
+- Additional market microstructure & volatility indicators (ATR, OBV, Stochastic Oscillator)
+- Multi-horizon forecasting (`1-day`, `5-day`, `20-day`) alongside next-day point + conformal ranges
 
 ---
 
